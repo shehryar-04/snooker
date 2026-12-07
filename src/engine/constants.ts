@@ -19,13 +19,188 @@ export const D_CENTER_Y = TABLE_HEIGHT / 2;
 export const CORNER_POCKET_RADIUS = 17;
 export const MIDDLE_POCKET_RADIUS = 19;
 
-// Angled cushion & pocket jaw geometry shared by physics and renderer
+// Angled cushion & curved pocket jaw geometry shared by physics and renderer
 export const CORNER_CUT = 26;
 export const CORNER_THROAT_IN = 14;
 export const CORNER_THROAT_OUT = -10;
 export const MID_CUT = 24;
 export const MID_THROAT_HALF = 19;
 export const MID_THROAT_DEPTH = -18;
+
+function sampleQuadCurve(
+  ax: number,
+  ay: number,
+  cx: number,
+  cy: number,
+  bx: number,
+  by: number,
+  steps = 6
+): [number, number][] {
+  const pts: [number, number][] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - t;
+    pts.push([
+      u * u * ax + 2 * u * t * cx + t * t * bx,
+      u * u * ay + 2 * u * t * cy + t * t * by,
+    ]);
+  }
+  return pts;
+}
+
+export interface RailPolygon {
+  /** Ordered points along the active playing-surface & curved pocket-jaw boundary */
+  face: [number, number][];
+  /** Back-edge points closing the rail polygon for 3D extrusion */
+  back: [number, number][];
+}
+
+/**
+ * Generates the 6 cushion rail polygons with smooth curved international pocket jaws.
+ * Both physics collision segments and 3D extruded cushion meshes use this exact geometry.
+ */
+export function getTableRailPolygons(): RailPolygon[] {
+  const railDepth = 18;
+  const midX = TABLE_WIDTH / 2;
+  const cCurve = 12; // Curve length along rail at corner pockets
+  const mCurve = 11; // Curve length along rail at middle pockets
+
+  // Helper to build a curved corner jaw from throat -> rail
+  const cornerJawToRail = (
+    tx: number,
+    ty: number,
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number
+  ): [number, number][] => {
+    const dx = tx - cx;
+    const dy = ty - cy;
+    const len = Math.hypot(dx, dy) || 1;
+    const bx = cx + (dx / len) * Math.min(len * 0.7, cCurve);
+    const by = cy + (dy / len) * Math.min(len * 0.7, cCurve);
+    return [[tx, ty], ...sampleQuadCurve(bx, by, cx, cy, rx, ry, 6)];
+  };
+
+  // Helper to build a curved corner jaw from rail -> throat
+  const railToCornerJaw = (
+    rx: number,
+    ry: number,
+    cx: number,
+    cy: number,
+    tx: number,
+    ty: number
+  ): [number, number][] => {
+    const dx = tx - cx;
+    const dy = ty - cy;
+    const len = Math.hypot(dx, dy) || 1;
+    const bx = cx + (dx / len) * Math.min(len * 0.7, cCurve);
+    const by = cy + (dy / len) * Math.min(len * 0.7, cCurve);
+    return [...sampleQuadCurve(rx, ry, cx, cy, bx, by, 6), [tx, ty]];
+  };
+
+  // Helper for middle pocket jaw curve
+  const railToMidJaw = (
+    rx: number,
+    ry: number,
+    cx: number,
+    cy: number,
+    tx: number,
+    ty: number
+  ): [number, number][] => {
+    const dx = tx - cx;
+    const dy = ty - cy;
+    const len = Math.hypot(dx, dy) || 1;
+    const bx = cx + (dx / len) * Math.min(len * 0.65, mCurve);
+    const by = cy + (dy / len) * Math.min(len * 0.65, mCurve);
+    return [...sampleQuadCurve(rx, ry, cx, cy, bx, by, 6), [tx, ty]];
+  };
+
+  const midJawToRail = (
+    tx: number,
+    ty: number,
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number
+  ): [number, number][] => {
+    const dx = tx - cx;
+    const dy = ty - cy;
+    const len = Math.hypot(dx, dy) || 1;
+    const bx = cx + (dx / len) * Math.min(len * 0.65, mCurve);
+    const by = cy + (dy / len) * Math.min(len * 0.65, mCurve);
+    return [[tx, ty], ...sampleQuadCurve(bx, by, cx, cy, rx, ry, 6)];
+  };
+
+  return [
+    // 1. Top-left cushion
+    {
+      face: [
+        ...cornerJawToRail(CORNER_THROAT_IN, CORNER_THROAT_OUT, CORNER_CUT, 0, CORNER_CUT + cCurve, 0),
+        ...railToMidJaw(midX - MID_CUT - mCurve, 0, midX - MID_CUT, 0, midX - MID_THROAT_HALF, MID_THROAT_DEPTH),
+      ],
+      back: [
+        [midX - MID_THROAT_HALF, -railDepth],
+        [CORNER_THROAT_IN, CORNER_THROAT_OUT - 8],
+      ],
+    },
+    // 2. Top-right cushion
+    {
+      face: [
+        ...midJawToRail(midX + MID_THROAT_HALF, MID_THROAT_DEPTH, midX + MID_CUT, 0, midX + MID_CUT + mCurve, 0),
+        ...railToCornerJaw(TABLE_WIDTH - CORNER_CUT - cCurve, 0, TABLE_WIDTH - CORNER_CUT, 0, TABLE_WIDTH - CORNER_THROAT_IN, CORNER_THROAT_OUT),
+      ],
+      back: [
+        [TABLE_WIDTH - CORNER_THROAT_IN, CORNER_THROAT_OUT - 8],
+        [midX + MID_THROAT_HALF, -railDepth],
+      ],
+    },
+    // 3. Bottom-left cushion
+    {
+      face: [
+        ...cornerJawToRail(CORNER_THROAT_IN, TABLE_HEIGHT - CORNER_THROAT_OUT, CORNER_CUT, TABLE_HEIGHT, CORNER_CUT + cCurve, TABLE_HEIGHT),
+        ...railToMidJaw(midX - MID_CUT - mCurve, TABLE_HEIGHT, midX - MID_CUT, TABLE_HEIGHT, midX - MID_THROAT_HALF, TABLE_HEIGHT - MID_THROAT_DEPTH),
+      ],
+      back: [
+        [midX - MID_THROAT_HALF, TABLE_HEIGHT + railDepth],
+        [CORNER_THROAT_IN, TABLE_HEIGHT - CORNER_THROAT_OUT + 8],
+      ],
+    },
+    // 4. Bottom-right cushion
+    {
+      face: [
+        ...midJawToRail(midX + MID_THROAT_HALF, TABLE_HEIGHT - MID_THROAT_DEPTH, midX + MID_CUT, TABLE_HEIGHT, midX + MID_CUT + mCurve, TABLE_HEIGHT),
+        ...railToCornerJaw(TABLE_WIDTH - CORNER_CUT - cCurve, TABLE_HEIGHT, TABLE_WIDTH - CORNER_CUT, TABLE_HEIGHT, TABLE_WIDTH - CORNER_THROAT_IN, TABLE_HEIGHT - CORNER_THROAT_OUT),
+      ],
+      back: [
+        [TABLE_WIDTH - CORNER_THROAT_IN, TABLE_HEIGHT - CORNER_THROAT_OUT + 8],
+        [midX + MID_THROAT_HALF, TABLE_HEIGHT + railDepth],
+      ],
+    },
+    // 5. Left cushion
+    {
+      face: [
+        ...cornerJawToRail(CORNER_THROAT_OUT, CORNER_THROAT_IN, 0, CORNER_CUT, 0, CORNER_CUT + cCurve),
+        ...railToCornerJaw(0, TABLE_HEIGHT - CORNER_CUT - cCurve, 0, TABLE_HEIGHT - CORNER_CUT, CORNER_THROAT_OUT, TABLE_HEIGHT - CORNER_THROAT_IN),
+      ],
+      back: [
+        [CORNER_THROAT_OUT - 8, TABLE_HEIGHT - CORNER_THROAT_IN],
+        [CORNER_THROAT_OUT - 8, CORNER_THROAT_IN],
+      ],
+    },
+    // 6. Right cushion
+    {
+      face: [
+        ...cornerJawToRail(TABLE_WIDTH - CORNER_THROAT_OUT, CORNER_THROAT_IN, TABLE_WIDTH, CORNER_CUT, TABLE_WIDTH, CORNER_CUT + cCurve),
+        ...railToCornerJaw(TABLE_WIDTH, TABLE_HEIGHT - CORNER_CUT - cCurve, TABLE_WIDTH, TABLE_HEIGHT - CORNER_CUT, TABLE_WIDTH - CORNER_THROAT_OUT, TABLE_HEIGHT - CORNER_THROAT_IN),
+      ],
+      back: [
+        [TABLE_WIDTH - CORNER_THROAT_OUT + 8, TABLE_HEIGHT - CORNER_THROAT_IN],
+        [TABLE_WIDTH - CORNER_THROAT_OUT + 8, CORNER_THROAT_IN],
+      ],
+    },
+  ];
+}
 
 export interface Pocket {
   id: string;
@@ -118,9 +293,9 @@ export const MAX_SHOT_SPEED = 46;
 
 // Phase 2: Cue-tip spin limits, decay & Coulomb cushion friction
 export const MAX_TIP_OFFSET = 0.72;
-export const SPIN_Z_DECEL = 0.06;
+export const SPIN_Z_DECEL = 0.24;
 export const CUSHION_FRICTION = 0.22;
 
 // Phase 4: Ball-to-ball tangential friction (throw) & iterative solver
-export const BALL_CONTACT_FRICTION = 0.06;
+export const BALL_CONTACT_FRICTION = 0.025;
 export const BALL_SOLVER_ITERATIONS = 4;

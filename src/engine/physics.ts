@@ -3,14 +3,9 @@ import {
   BALL_CONTACT_FRICTION,
   BALL_RADIUS,
   BALL_SOLVER_ITERATIONS,
-  CORNER_CUT,
-  CORNER_THROAT_IN,
-  CORNER_THROAT_OUT,
   CUSHION_FRICTION,
+  getTableRailPolygons,
   MAX_TIP_OFFSET,
-  MID_CUT,
-  MID_THROAT_DEPTH,
-  MID_THROAT_HALF,
   MIN_SPEED_THRESHOLD,
   POCKETS,
   RESTITUTION_BALL,
@@ -31,40 +26,19 @@ interface CushionSegment {
   y2: number;
 }
 
-// Full table cushion & angled pocket-jaw geometry (endpoints act as rounded jaw noses)
-const CUSHION_SEGMENTS: CushionSegment[] = [
-  // Main 6 straight rails
-  { x1: CORNER_CUT, y1: 0, x2: TABLE_WIDTH / 2 - MID_CUT, y2: 0 }, // Top-left rail
-  { x1: TABLE_WIDTH / 2 + MID_CUT, y1: 0, x2: TABLE_WIDTH - CORNER_CUT, y2: 0 }, // Top-right rail
-  { x1: CORNER_CUT, y1: TABLE_HEIGHT, x2: TABLE_WIDTH / 2 - MID_CUT, y2: TABLE_HEIGHT }, // Bottom-left rail
-  { x1: TABLE_WIDTH / 2 + MID_CUT, y1: TABLE_HEIGHT, x2: TABLE_WIDTH - CORNER_CUT, y2: TABLE_HEIGHT }, // Bottom-right rail
-  { x1: 0, y1: CORNER_CUT, x2: 0, y2: TABLE_HEIGHT - CORNER_CUT }, // Left rail
-  { x1: TABLE_WIDTH, y1: CORNER_CUT, x2: TABLE_WIDTH, y2: TABLE_HEIGHT - CORNER_CUT }, // Right rail
-
-  // Top-left corner pocket angled jaws
-  { x1: CORNER_CUT, y1: 0, x2: CORNER_THROAT_IN, y2: CORNER_THROAT_OUT },
-  { x1: 0, y1: CORNER_CUT, x2: CORNER_THROAT_OUT, y2: CORNER_THROAT_IN },
-
-  // Top-right corner pocket angled jaws
-  { x1: TABLE_WIDTH - CORNER_CUT, y1: 0, x2: TABLE_WIDTH - CORNER_THROAT_IN, y2: CORNER_THROAT_OUT },
-  { x1: TABLE_WIDTH, y1: CORNER_CUT, x2: TABLE_WIDTH - CORNER_THROAT_OUT, y2: CORNER_THROAT_IN },
-
-  // Bottom-left corner pocket angled jaws
-  { x1: CORNER_CUT, y1: TABLE_HEIGHT, x2: CORNER_THROAT_IN, y2: TABLE_HEIGHT - CORNER_THROAT_OUT },
-  { x1: 0, y1: TABLE_HEIGHT - CORNER_CUT, x2: CORNER_THROAT_OUT, y2: TABLE_HEIGHT - CORNER_THROAT_IN },
-
-  // Bottom-right corner pocket angled jaws
-  { x1: TABLE_WIDTH - CORNER_CUT, y1: TABLE_HEIGHT, x2: TABLE_WIDTH - CORNER_THROAT_IN, y2: TABLE_HEIGHT - CORNER_THROAT_OUT },
-  { x1: TABLE_WIDTH, y1: TABLE_HEIGHT - CORNER_CUT, x2: TABLE_WIDTH - CORNER_THROAT_OUT, y2: TABLE_HEIGHT - CORNER_THROAT_IN },
-
-  // Top-middle pocket angled jaws
-  { x1: TABLE_WIDTH / 2 - MID_CUT, y1: 0, x2: TABLE_WIDTH / 2 - MID_THROAT_HALF, y2: MID_THROAT_DEPTH },
-  { x1: TABLE_WIDTH / 2 + MID_CUT, y1: 0, x2: TABLE_WIDTH / 2 + MID_THROAT_HALF, y2: MID_THROAT_DEPTH },
-
-  // Bottom-middle pocket angled jaws
-  { x1: TABLE_WIDTH / 2 - MID_CUT, y1: TABLE_HEIGHT, x2: TABLE_WIDTH / 2 - MID_THROAT_HALF, y2: TABLE_HEIGHT - MID_THROAT_DEPTH },
-  { x1: TABLE_WIDTH / 2 + MID_CUT, y1: TABLE_HEIGHT, x2: TABLE_WIDTH / 2 + MID_THROAT_HALF, y2: TABLE_HEIGHT - MID_THROAT_DEPTH },
-];
+// Full table cushion & curved pocket-jaw geometry built directly from shared rail faces
+const CUSHION_SEGMENTS: CushionSegment[] = getTableRailPolygons().flatMap((rail) => {
+  const segs: CushionSegment[] = [];
+  for (let i = 0; i < rail.face.length - 1; i++) {
+    segs.push({
+      x1: rail.face[i][0],
+      y1: rail.face[i][1],
+      x2: rail.face[i + 1][0],
+      y2: rail.face[i + 1][1],
+    });
+  }
+  return segs;
+});
 
 /**
  * Clamps normalized cue-tip offset within MAX_TIP_OFFSET circular limit.
@@ -253,12 +227,36 @@ export function stepPhysics(
           const distSq = dx * dx + dy * dy;
 
           if (distSq < minDistSq && distSq > 1e-9) {
-            const dist = Math.sqrt(distSq);
-            const nx = dx / dist;
-            const ny = dy / dist;
+            let dist = Math.sqrt(distSq);
+            let nx = dx / dist;
+            let ny = dy / dist;
 
-            // Positional correction (resolve overlap on first iteration, refine on subsequent)
+            // Relative velocity
+            const rvx = a.vx - b.vx;
+            const rvy = a.vy - b.vy;
+            const rvSq = rvx * rvx + rvy * rvy;
+
+            // Exact Time-of-Impact normal for fast moving balls so cut angles never skew
             const overlap = minDist - dist;
+            if (rvSq > 0.04 && overlap > 0.02 && overlap < BALL_RADIUS) {
+              const px = a.x - b.x;
+              const py = a.y - b.y;
+              const bq = px * rvx + py * rvy;
+              const cq = distSq - minDistSq;
+              const disc = bq * bq - rvSq * cq;
+              if (bq < 0 && disc >= 0) {
+                const tBack = Math.min(dt * 1.5, Math.max(0, (bq + Math.sqrt(disc)) / rvSq));
+                const cx = (b.x - b.vx * tBack) - (a.x - a.vx * tBack);
+                const cy = (b.y - b.vy * tBack) - (a.y - a.vy * tBack);
+                const cLen = Math.hypot(cx, cy);
+                if (cLen > 1e-6) {
+                  nx = cx / cLen;
+                  ny = cy / cLen;
+                }
+              }
+            }
+
+            // Positional correction
             if (overlap > 0.005) {
               const corr = overlap * 0.5;
               a.x -= nx * corr;
@@ -268,8 +266,6 @@ export function stepPhysics(
             }
 
             // Relative velocity along normal
-            const rvx = a.vx - b.vx;
-            const rvy = a.vy - b.vy;
             const velAlongNormal = rvx * nx + rvy * ny;
 
             if (velAlongNormal > 0) {
@@ -458,15 +454,27 @@ export function computeAimGuide(
   const hitY = cueBall.y + dirY * bestT;
 
   if (hitBall) {
-    const tdx = hitBall.x - hitX;
-    const tdy = hitBall.y - hitY;
-    const tLen = Math.hypot(tdx, tdy) || 1;
+    const nx = (hitBall.x - hitX) / (Math.hypot(hitBall.x - hitX, hitBall.y - hitY) || 1);
+    const ny = (hitBall.y - hitY) / (Math.hypot(hitBall.x - hitX, hitBall.y - hitY) || 1);
+    const tx = -ny;
+    const ty = nx;
+
+    // Include cut-induced collision throw so the guide matches actual physics trajectory
+    const vn = dirX * nx + dirY * ny;
+    const vt = dirX * tx + dirY * ty;
+    const jn = vn * (1 + RESTITUTION_BALL) * 0.5;
+    const maxJt = BALL_CONTACT_FRICTION * jn;
+    const jt = Math.max(-maxJt, Math.min(maxJt, vt / 7));
+
+    const outX = jn * nx + jt * tx;
+    const outY = jn * ny + jt * ty;
+    const outLen = Math.hypot(outX, outY) || 1;
     return {
       hitX,
       hitY,
       targetBall: hitBall,
-      targetDirX: tdx / tLen,
-      targetDirY: tdy / tLen,
+      targetDirX: outX / outLen,
+      targetDirY: outY / outLen,
     };
   }
 

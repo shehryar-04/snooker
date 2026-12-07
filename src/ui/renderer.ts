@@ -4,16 +4,14 @@ import {
   BALL_RADIUS,
   BAULK_X,
   COLOR_SPOTS,
-  CORNER_CUT,
-  CORNER_THROAT_IN,
-  CORNER_THROAT_OUT,
   CUSHION_THICKNESS,
   D_CENTER_Y,
   D_RADIUS,
-  MID_CUT,
-  MID_THROAT_DEPTH,
-  MID_THROAT_HALF,
+  getTableRailPolygons,
+  MAX_SHOT_SPEED,
   POCKETS,
+  RESTITUTION_BALL,
+  ROLLING_DECEL,
   TABLE_HEIGHT,
   TABLE_WIDTH,
 } from '../engine/constants';
@@ -45,59 +43,13 @@ function toWorldZ(ty: number): number {
   return ty - TABLE_HEIGHT / 2;
 }
 
+function estimateTravelDistance(v: number): number {
+  if (v <= 0.1) return 0;
+  return ((v * v) / (2 * (ROLLING_DECEL + v * 0.0012))) * 0.78;
+}
+
 function getRailPolygons(): [number, number][][] {
-  const railDepth = 18;
-  const midX = TABLE_WIDTH / 2;
-  return [
-    [
-      [CORNER_THROAT_IN, CORNER_THROAT_OUT - 8],
-      [CORNER_THROAT_IN, CORNER_THROAT_OUT],
-      [CORNER_CUT, 0],
-      [midX - MID_CUT, 0],
-      [midX - MID_THROAT_HALF, MID_THROAT_DEPTH],
-      [midX - MID_THROAT_HALF, -railDepth],
-    ],
-    [
-      [midX + MID_THROAT_HALF, -railDepth],
-      [midX + MID_THROAT_HALF, MID_THROAT_DEPTH],
-      [midX + MID_CUT, 0],
-      [TABLE_WIDTH - CORNER_CUT, 0],
-      [TABLE_WIDTH - CORNER_THROAT_IN, CORNER_THROAT_OUT],
-      [TABLE_WIDTH - CORNER_THROAT_IN, CORNER_THROAT_OUT - 8],
-    ],
-    [
-      [CORNER_THROAT_IN, TABLE_HEIGHT - CORNER_THROAT_OUT + 8],
-      [CORNER_THROAT_IN, TABLE_HEIGHT - CORNER_THROAT_OUT],
-      [CORNER_CUT, TABLE_HEIGHT],
-      [midX - MID_CUT, TABLE_HEIGHT],
-      [midX - MID_THROAT_HALF, TABLE_HEIGHT - MID_THROAT_DEPTH],
-      [midX - MID_THROAT_HALF, TABLE_HEIGHT + railDepth],
-    ],
-    [
-      [midX + MID_THROAT_HALF, TABLE_HEIGHT + railDepth],
-      [midX + MID_THROAT_HALF, TABLE_HEIGHT - MID_THROAT_DEPTH],
-      [midX + MID_CUT, TABLE_HEIGHT],
-      [TABLE_WIDTH - CORNER_CUT, TABLE_HEIGHT],
-      [TABLE_WIDTH - CORNER_THROAT_IN, TABLE_HEIGHT - CORNER_THROAT_OUT],
-      [TABLE_WIDTH - CORNER_THROAT_IN, TABLE_HEIGHT - CORNER_THROAT_OUT + 8],
-    ],
-    [
-      [CORNER_THROAT_OUT - 8, CORNER_THROAT_IN],
-      [CORNER_THROAT_OUT, CORNER_THROAT_IN],
-      [0, CORNER_CUT],
-      [0, TABLE_HEIGHT - CORNER_CUT],
-      [CORNER_THROAT_OUT, TABLE_HEIGHT - CORNER_THROAT_IN],
-      [CORNER_THROAT_OUT - 8, TABLE_HEIGHT - CORNER_THROAT_IN],
-    ],
-    [
-      [TABLE_WIDTH - CORNER_THROAT_OUT + 8, CORNER_THROAT_IN],
-      [TABLE_WIDTH - CORNER_THROAT_OUT, CORNER_THROAT_IN],
-      [TABLE_WIDTH, CORNER_CUT],
-      [TABLE_WIDTH, TABLE_HEIGHT - CORNER_CUT],
-      [TABLE_WIDTH - CORNER_THROAT_OUT, TABLE_HEIGHT - CORNER_THROAT_IN],
-      [TABLE_WIDTH - CORNER_THROAT_OUT + 8, TABLE_HEIGHT - CORNER_THROAT_IN],
-    ],
-  ];
+  return getTableRailPolygons().map((r) => [...r.face, ...r.back]);
 }
 
 export class SnookerRenderer3D {
@@ -123,6 +75,7 @@ export class SnookerRenderer3D {
   private camPos = new THREE.Vector3(-600, 200, 0);
   private camLook = new THREE.Vector3(0, 0, 0);
   private camInitialized = false;
+  private shotSideDir = new THREE.Vector3(-1, 0, 0);
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({
@@ -327,32 +280,46 @@ export class SnookerRenderer3D {
     this.cueGroup = new THREE.Group();
 
     // International 57-inch (~1453mm -> 570 units at 0.39227 units/mm) snooker cue
-    // Tip diameter ~9.5mm (radius 1.9), butt diameter ~29.5mm (radius 5.8)
-    const tipGeo = new THREE.CylinderGeometry(1.85, 1.9, 4, 12);
-    tipGeo.rotateZ(Math.PI / 2);
+    // Exact 9mm tip radius: 9 * (1400 / 3569) = 3.53 units
+    // rotateZ(-PI/2) maps +Y (radiusTop, smaller) -> +X (tip) and -Y (radiusBottom, larger) -> -X (butt)
+    const tipR = 9 * (TABLE_WIDTH / 3569); // ~3.53 units
+
+    const tipGeo = new THREE.CylinderGeometry(tipR * 0.96, tipR, 3, 16);
+    tipGeo.rotateZ(-Math.PI / 2);
     const tip = new THREE.Mesh(tipGeo, new THREE.MeshStandardMaterial({ color: 0x60a5fa }));
-    tip.position.x = -2;
+    tip.position.x = -1.5;
     this.cueGroup.add(tip);
 
-    const shaftLen = 340;
-    const shaftGeo = new THREE.CylinderGeometry(1.9, 3.8, shaftLen, 16);
-    shaftGeo.rotateZ(Math.PI / 2);
+    const ferruleGeo = new THREE.CylinderGeometry(tipR, tipR + 0.05, 5, 16);
+    ferruleGeo.rotateZ(-Math.PI / 2);
+    const ferrule = new THREE.Mesh(
+      ferruleGeo,
+      new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.65, roughness: 0.3 })
+    );
+    ferrule.position.x = -5.5;
+    this.cueGroup.add(ferrule);
+
+    const shaftLen = 336;
+    const midR = 4.9;
+    const shaftGeo = new THREE.CylinderGeometry(tipR + 0.05, midR, shaftLen, 16);
+    shaftGeo.rotateZ(-Math.PI / 2);
     const shaft = new THREE.Mesh(
       shaftGeo,
       new THREE.MeshStandardMaterial({ color: 0xe6c29f, roughness: 0.35 })
     );
-    shaft.position.x = -(4 + shaftLen / 2);
+    shaft.position.x = -(8 + shaftLen / 2);
     shaft.castShadow = true;
     this.cueGroup.add(shaft);
 
     const buttLen = 226;
-    const buttGeo = new THREE.CylinderGeometry(3.8, 5.8, buttLen, 16);
-    buttGeo.rotateZ(Math.PI / 2);
+    const buttR = 6.6;
+    const buttGeo = new THREE.CylinderGeometry(midR, buttR, buttLen, 16);
+    buttGeo.rotateZ(-Math.PI / 2);
     const butt = new THREE.Mesh(
       buttGeo,
       new THREE.MeshStandardMaterial({ color: 0x3f1d0b, roughness: 0.28 })
     );
-    butt.position.x = -(4 + shaftLen + buttLen / 2);
+    butt.position.x = -(8 + shaftLen + buttLen / 2);
     butt.castShadow = true;
     this.cueGroup.add(butt);
 
@@ -362,39 +329,45 @@ export class SnookerRenderer3D {
   private buildAimGuide(): void {
     const aimMat = new THREE.LineDashedMaterial({
       color: 0xffffff,
-      dashSize: 10,
-      gapSize: 8,
+      dashSize: 8,
+      gapSize: 7,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.55,
     });
     this.aimLine = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
       aimMat
     );
+    this.aimLine.frustumCulled = false;
+    this.aimLine.renderOrder = 10;
     this.scene.add(this.aimLine);
 
-    const targetMat = new THREE.LineBasicMaterial({
+    const targetMat = new THREE.LineDashedMaterial({
       color: 0xfacc15,
+      dashSize: 6,
+      gapSize: 5,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.6,
     });
     this.targetLine = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
       targetMat
     );
+    this.targetLine.frustumCulled = false;
+    this.targetLine.renderOrder = 11;
     this.scene.add(this.targetLine);
 
-    const ringGeo = new THREE.RingGeometry(BALL_RADIUS - 1.4, BALL_RADIUS, 32);
+    const ringGeo = new THREE.RingGeometry(BALL_RADIUS - 0.85, BALL_RADIUS, 32);
     ringGeo.rotateX(-Math.PI / 2);
     this.ghostRing = new THREE.Mesh(
       ringGeo,
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
-        transparent: true,
-        opacity: 0.55,
         side: THREE.DoubleSide,
       })
     );
+    this.ghostRing.frustumCulled = false;
+    this.ghostRing.renderOrder = 10;
     this.scene.add(this.ghostRing);
   }
 
@@ -501,6 +474,7 @@ export class SnookerRenderer3D {
       if (cueBall && !cueBall.potted && !state.shotInProgress) {
         const dirX = Math.cos(aimAngle);
         const dirZ = Math.sin(aimAngle);
+        this.shotSideDir.set(-dirX, 0, -dirZ);
         const targetPos = new THREE.Vector3(
           toWorldX(cueBall.x) - dirX * 360,
           195,
@@ -517,9 +491,35 @@ export class SnookerRenderer3D {
           this.camLook.copy(targetLook);
           this.camInitialized = true;
         } else {
-          this.camPos.lerp(targetPos, 0.25);
-          this.camLook.lerp(targetLook, 0.25);
+          this.camPos.lerp(targetPos, 0.22);
+          this.camLook.lerp(targetLook, 0.22);
         }
+      } else if (state.shotInProgress) {
+        // Smoothly zoom out to an elevated broadcast action view following moving balls
+        let sumX = 0;
+        let sumZ = 0;
+        let count = 0;
+        for (const b of state.balls) {
+          if (b.potted) continue;
+          const speed = Math.hypot(b.vx, b.vy);
+          if (speed > 0.15 || b.color === 'cue') {
+            sumX += toWorldX(b.x);
+            sumZ += toWorldZ(b.y);
+            count++;
+          }
+        }
+        const focusX = count > 0 ? (sumX / count) * 0.65 : 0;
+        const focusZ = count > 0 ? (sumZ / count) * 0.65 : 0;
+
+        const actionPos = new THREE.Vector3(
+          focusX * 0.5 + this.shotSideDir.x * 520,
+          720,
+          focusZ * 0.5 + this.shotSideDir.z * 520 + 260
+        );
+        const actionLook = new THREE.Vector3(focusX, 0, focusZ);
+
+        this.camPos.lerp(actionPos, 0.06);
+        this.camLook.lerp(actionLook, 0.08);
       }
 
       this.camera.position.copy(this.camPos);
@@ -560,7 +560,7 @@ export class SnookerRenderer3D {
         const q = new THREE.Quaternion().setFromAxisAngle(axis, moveDist / BALL_RADIUS);
         mesh.quaternion.premultiply(q);
       }
-      if (b.spinZ && Math.abs(b.spinZ) > 0.05) {
+      if (state.shotInProgress && b.spinZ && Math.abs(b.spinZ) > 0.05) {
         const qz = new THREE.Quaternion().setFromAxisAngle(
           new THREE.Vector3(0, 1, 0),
           (b.spinZ / BALL_RADIUS) * 0.12
@@ -655,33 +655,82 @@ export class SnookerRenderer3D {
         const hit = computeAimGuide(cueBall, aimAngle, state.balls);
         const isLegalHit = hit.targetBall === null || legalColors.includes(hit.targetBall.color);
 
-        const aimColor = isLegalHit ? 0xffffff : 0xf87171;
+        const distToHit = Math.hypot(hit.hitX - cueBall.x, hit.hitY - cueBall.y);
+        const hasPowerPull = shotPower >= 0.05;
+        const launchSpeed = hasPowerPull
+          ? Math.max(1.2, Math.pow(shotPower, 1.35) * MAX_SHOT_SPEED)
+          : 0;
+        const cueReach = hasPowerPull ? estimateTravelDistance(launchSpeed) : Infinity;
+        const reachesHit = cueReach >= distToHit;
+
+        const aimEndX = reachesHit
+          ? hit.hitX
+          : cueBall.x + Math.cos(aimAngle) * cueReach;
+        const aimEndY = reachesHit
+          ? hit.hitY
+          : cueBall.y + Math.sin(aimAngle) * cueReach;
+
+        const aimColor = !reachesHit
+          ? 0xf59e0b
+          : isLegalHit
+            ? 0xffffff
+            : 0xf87171;
         (this.aimLine.material as THREE.LineDashedMaterial).color.setHex(aimColor);
         (this.ghostRing.material as THREE.MeshBasicMaterial).color.setHex(aimColor);
 
         this.aimLine.geometry.setFromPoints([
           new THREE.Vector3(toWorldX(cueBall.x), BALL_RADIUS, toWorldZ(cueBall.y)),
-          new THREE.Vector3(toWorldX(hit.hitX), BALL_RADIUS, toWorldZ(hit.hitY)),
+          new THREE.Vector3(toWorldX(aimEndX), BALL_RADIUS, toWorldZ(aimEndY)),
         ]);
+        this.aimLine.geometry.computeBoundingSphere();
         this.aimLine.computeLineDistances();
         this.aimLine.visible = true;
 
-        this.ghostRing.position.set(toWorldX(hit.hitX), BALL_RADIUS, toWorldZ(hit.hitY));
-        this.ghostRing.visible = true;
+        this.ghostRing.position.set(toWorldX(hit.hitX), 0.35, toWorldZ(hit.hitY));
+        this.ghostRing.visible = reachesHit;
 
-        if (hit.targetBall && hit.targetDirX !== undefined && hit.targetDirY !== undefined) {
-          (this.targetLine.material as THREE.LineBasicMaterial).color.setHex(
-            isLegalHit ? 0xfacc15 : 0xf87171
+        if (
+          reachesHit &&
+          hit.targetBall &&
+          hit.targetDirX !== undefined &&
+          hit.targetDirY !== undefined
+        ) {
+          const targetAngle = Math.atan2(hit.targetDirY, hit.targetDirX);
+          const targetHit = computeAimGuide(hit.targetBall, targetAngle, state.balls);
+          const obstacleDist = Math.hypot(
+            targetHit.hitX - hit.targetBall.x,
+            targetHit.hitY - hit.targetBall.y
           );
+
+          let previewDist = Math.min(120, obstacleDist);
+          if (hasPowerPull) {
+            const cutCos = Math.max(
+              0,
+              Math.cos(aimAngle) * hit.targetDirX + Math.sin(aimAngle) * hit.targetDirY
+            );
+            const remainingFrac = Math.sqrt(Math.max(0, 1 - distToHit / Math.max(1, cueReach)));
+            const vImpact = launchSpeed * remainingFrac;
+            const vTarget = vImpact * ((1 + RESTITUTION_BALL) * 0.5) * cutCos;
+            const targetReach = estimateTravelDistance(vTarget);
+            previewDist = Math.min(targetReach, obstacleDist);
+          }
+
+          const endX = hit.targetBall.x + hit.targetDirX * previewDist;
+          const endY = hit.targetBall.y + hit.targetDirY * previewDist;
+
+          const targetColor = !isLegalHit
+            ? 0xf87171
+            : hasPowerPull
+              ? 0x22c55e
+              : 0xfacc15;
+          (this.targetLine.material as THREE.LineDashedMaterial).color.setHex(targetColor);
           this.targetLine.geometry.setFromPoints([
             new THREE.Vector3(toWorldX(hit.targetBall.x), BALL_RADIUS, toWorldZ(hit.targetBall.y)),
-            new THREE.Vector3(
-              toWorldX(hit.targetBall.x + hit.targetDirX * 70),
-              BALL_RADIUS,
-              toWorldZ(hit.targetBall.y + hit.targetDirY * 70)
-            ),
+            new THREE.Vector3(toWorldX(endX), BALL_RADIUS, toWorldZ(endY)),
           ]);
-          this.targetLine.visible = true;
+          this.targetLine.geometry.computeBoundingSphere();
+          this.targetLine.computeLineDistances();
+          this.targetLine.visible = previewDist > 2;
         } else {
           this.targetLine.visible = false;
         }

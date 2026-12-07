@@ -281,6 +281,9 @@ export function resolveShot(
   telemetry: ShotTelemetry,
   snapshotBeforeShot: GameSnapshot
 ): void {
+  for (const b of state.balls) {
+    b.spinZ = 0;
+  }
   const legalColors = getLegalTargetColors(state);
   const currentPlayer = state.players[state.currentPlayerIndex];
   const opponentIndex: 0 | 1 = state.currentPlayerIndex === 0 ? 1 : 0;

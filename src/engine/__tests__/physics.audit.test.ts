@@ -7,7 +7,7 @@ import {
   TABLE_HEIGHT,
   TABLE_WIDTH,
 } from '../constants';
-import { applyCueStrike, stepPhysics } from '../physics';
+import { applyCueStrike, computeAimGuide, stepPhysics } from '../physics';
 import { Ball, ShotTelemetry } from '../types';
 
 function makeBall(id: string, color: Ball['color'], x: number, y: number): Ball {
@@ -155,5 +155,28 @@ describe('Physics Audit Regression Suite', () => {
     expect(sec).toBeLessThan(6.5);
     expect(tables).toBeGreaterThan(3.0);
     expect(tables).toBeLessThan(4.2);
+  });
+
+  it('pots a cut shot into a corner pocket when the aim guide points into the pocket', () => {
+    const cue = makeBall('cue', 'cue', 900, 350);
+    const target = makeBall('red_1', 'red', 1200, 180);
+    // Ghost-ball position required to send target directly into top-right pocket (1400, 0)
+    const pDx = 1400 - target.x;
+    const pDy = 0 - target.y;
+    const pLen = Math.hypot(pDx, pDy);
+    const ghostX = target.x - (pDx / pLen) * 20.6;
+    const ghostY = target.y - (pDy / pLen) * 20.6;
+    const aimAngle = Math.atan2(ghostY - cue.y, ghostX - cue.x);
+
+    const guide = computeAimGuide(cue, aimAngle, [cue, target]);
+    expect(guide.targetBall?.id).toBe('red_1');
+
+    const tel = emptyTelemetry();
+    applyCueStrike(cue, aimAngle, 22, { x: 0, y: 0 });
+    for (let i = 0; i < 180 && !target.potted; i++) {
+      stepPhysics([cue, target], tel, 1);
+    }
+
+    expect(target.potted).toBe(true);
   });
 });

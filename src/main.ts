@@ -7,7 +7,7 @@ import {
   ORDERED_COLORS,
   POCKETS,
 } from './engine/constants';
-import { distance, findValidInHandPosition } from './engine/geometry';
+import { canHitBothExtremeEdges, distance, findValidInHandPosition } from './engine/geometry';
 import { applyCueStrike, clampCueTipOffset, stepPhysics } from './engine/physics';
 import {
   applyMissDecision,
@@ -62,10 +62,14 @@ const powerTrack = document.getElementById('power-track')!;
 const powerFill = document.getElementById('power-fill')!;
 const powerKnob = document.getElementById('power-knob')!;
 const powerPct = document.getElementById('power-pct')!;
+const spinPopover = document.getElementById('spin-popover')!;
+const btnSpinToggle = document.getElementById('btn-spin-toggle')!;
+const spinMiniDot = document.getElementById('spin-mini-dot')!;
 const spinPad = document.getElementById('spin-pad')!;
 const spinDot = document.getElementById('spin-dot')!;
 const btnSpinReset = document.getElementById('btn-spin-reset')!;
-const fineAimInput = document.getElementById('fine-aim') as HTMLInputElement;
+const brassWheel = document.getElementById('brass-wheel')!;
+const wheelRidges = document.getElementById('wheel-ridges')!;
 const btnFreeBall = document.getElementById('btn-free-ball')!;
 const btnCam = document.getElementById('btn-cam')!;
 const btnConcede = document.getElementById('btn-concede')!;
@@ -93,10 +97,12 @@ let state: GameState = createInitialGameState(settings);
 let cameraMode: CameraMode = '3d';
 
 let baseAimAngle = 0;
-let fineAimDeg = 0;
 let shotPower = 0;
 let tipOffset: CueTipOffset = { x: 0, y: 0 };
 let spinDragging = false;
+let wheelDragging = false;
+let lastWheelY = 0;
+let wheelOffsetPx = 0;
 
 let activeTelemetry: ShotTelemetry | null = null;
 let snapshotBeforeShot: GameSnapshot | null = null;
@@ -108,7 +114,35 @@ let powerDragging = false;
 let powerStartCoord = 0;
 
 function getEffectiveAimAngle(): number {
-  return baseAimAngle + (fineAimDeg * Math.PI) / 180;
+  return baseAimAngle;
+}
+
+function autoAimAtLegalBall(): void {
+  const cueBall = state.balls.find((b) => b.color === 'cue');
+  if (!cueBall || cueBall.potted) return;
+
+  const legalColors = getLegalTargetColors(state);
+  const legalBalls = state.balls.filter(
+    (b) => !b.potted && legalColors.includes(b.color)
+  );
+  if (legalBalls.length === 0) return;
+
+  const unobstructed = legalBalls.filter((b) =>
+    canHitBothExtremeEdges(cueBall, b, state.balls)
+  );
+  const candidates = unobstructed.length > 0 ? unobstructed : legalBalls;
+
+  let best = candidates[0];
+  let bestDist = Infinity;
+  for (const b of candidates) {
+    const d = distance(cueBall.x, cueBall.y, b.x, b.y);
+    if (d < bestDist) {
+      bestDist = d;
+      best = b;
+    }
+  }
+
+  baseAimAngle = Math.atan2(best.y - cueBall.y, best.x - cueBall.x);
 }
 
 function resizeCanvas(): void {
@@ -242,11 +276,10 @@ function executeShot(power: number): void {
   state.shotInProgress = true;
   state.lastFoulMessage = null;
 
-  // Reset fine aim, spin, & power
-  fineAimDeg = 0;
-  fineAimInput.value = '0';
+  // Reset spin & power
   tipOffset = { x: 0, y: 0 };
   updateSpinUI();
+  spinPopover.classList.add('hidden');
   shotPower = 0;
   updatePowerUI();
   updateHUD();
@@ -339,8 +372,29 @@ powerTrack.addEventListener('pointerup', (e) => {
   }
 });
 
-fineAimInput.addEventListener('input', () => {
-  fineAimDeg = parseFloat(fineAimInput.value) || 0;
+// Brass Fine-Tuning Wheel
+brassWheel.addEventListener('pointerdown', (e) => {
+  if (state.shotInProgress || state.frameOver || state.missDecision?.pending) return;
+  brassWheel.setPointerCapture(e.pointerId);
+  wheelDragging = true;
+  lastWheelY = e.clientY;
+});
+
+brassWheel.addEventListener('pointermove', (e) => {
+  if (!wheelDragging) return;
+  const dy = e.clientY - lastWheelY;
+  lastWheelY = e.clientY;
+  baseAimAngle += dy * 0.0012;
+  wheelOffsetPx = (wheelOffsetPx + dy) % 16;
+  wheelRidges.style.transform = `translateY(${wheelOffsetPx}px)`;
+});
+
+brassWheel.addEventListener('pointerup', (e) => {
+  if (!wheelDragging) return;
+  if (brassWheel.hasPointerCapture(e.pointerId)) {
+    brassWheel.releasePointerCapture(e.pointerId);
+  }
+  wheelDragging = false;
 });
 
 function updateSpinUI(): void {
@@ -349,7 +403,24 @@ function updateSpinUI(): void {
   const topPct = 50 - tipOffset.y * 50;
   spinDot.style.left = `${leftPct}%`;
   spinDot.style.top = `${topPct}%`;
+  spinMiniDot.style.left = `${leftPct}%`;
+  spinMiniDot.style.top = `${topPct}%`;
 }
+
+btnSpinToggle.addEventListener('click', (e) => {
+  e.stopPropagation();
+  spinPopover.classList.toggle('hidden');
+});
+
+document.addEventListener('pointerdown', (e) => {
+  if (
+    !spinPopover.classList.contains('hidden') &&
+    !spinPopover.contains(e.target as Node) &&
+    e.target !== btnSpinToggle
+  ) {
+    spinPopover.classList.add('hidden');
+  }
+});
 
 function setTipFromPointer(clientX: number, clientY: number): void {
   const rect = spinPad.getBoundingClientRect();
@@ -403,6 +474,7 @@ btnFreeBall.addEventListener('click', () => {
       state.nominatedFreeBall = color;
       state.lastEventMessage = `Nominated ${color.toUpperCase()} as Free Ball.`;
       freeballModal.classList.add('hidden');
+      autoAimAtLegalBall();
       updateHUD();
     });
     freeballOptions.appendChild(btn);
@@ -419,21 +491,24 @@ freeballModal.addEventListener('click', (e) => {
 // Foul & a Miss Decisions
 document.getElementById('btn-miss-accept')!.addEventListener('click', () => {
   applyMissDecision(state, 'accept');
+  autoAimAtLegalBall();
   updateHUD();
 });
 document.getElementById('btn-miss-again')!.addEventListener('click', () => {
   applyMissDecision(state, 'play_again_current');
+  autoAimAtLegalBall();
   updateHUD();
 });
 document.getElementById('btn-miss-restore')!.addEventListener('click', () => {
   applyMissDecision(state, 'restore_and_replay');
+  autoAimAtLegalBall();
   updateHUD();
 });
 
 // Camera Toggle (3D Player View / 2D Top View)
 btnCam.addEventListener('click', () => {
   cameraMode = cameraMode === '3d' ? '2d' : '3d';
-  btnCam.textContent = cameraMode === '3d' ? 'View: 3D' : 'View: 2D';
+  btnCam.textContent = cameraMode === '3d' ? '3D' : '2D';
   resizeCanvas();
 });
 
@@ -481,14 +556,13 @@ document.getElementById('toggle-guide')!.addEventListener('change', (e) => {
 
 function startNewFrame(): void {
   state = createInitialGameState({ ...settings });
-  baseAimAngle = 0;
-  fineAimDeg = 0;
-  fineAimInput.value = '0';
   tipOffset = { x: 0, y: 0 };
   updateSpinUI();
+  spinPopover.classList.add('hidden');
   shotPower = 0;
   activeTelemetry = null;
   snapshotBeforeShot = null;
+  autoAimAtLegalBall();
   updatePowerUI();
   updateHUD();
   menuModal.classList.add('hidden');
@@ -568,6 +642,9 @@ function loop(now: number): void {
         resolveShot(state, activeTelemetry, snapshotBeforeShot);
         activeTelemetry = null;
         snapshotBeforeShot = null;
+        if (!state.frameOver && !state.missDecision?.pending) {
+          autoAimAtLegalBall();
+        }
         updateHUD();
       }
     }
@@ -597,6 +674,7 @@ function loop(now: number): void {
   requestAnimationFrame(loop);
 }
 
+autoAimAtLegalBall();
 updatePowerUI();
 updateHUD();
 requestAnimationFrame(loop);
